@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FBA 批量测算（2027 非旺季）</title>
+<style>
+  :root { --bg:#f7f7f5; --card:#fff; --border:#e5e4e0; --text:#2c2c2a; --muted:#888780; --blue:#185fa5; --red:#e24b4a; --green:#0f6e56; --amber:#b8860b; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); font-size:14px; padding:20px; }
+  .wrap { max-width:1280px; margin:0 auto; }
+  h1 { font-size:20px; font-weight:600; margin-bottom:4px; }
+  .sub { font-size:12px; color:var(--muted); margin-bottom:16px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .card h2 { font-size:15px; font-weight:600; margin-bottom:12px; }
+  label { font-size:13px; color:var(--muted); display:block; margin-bottom:6px; }
+  textarea { width:100%; min-height:140px; padding:10px; border:1px solid var(--border); border-radius:6px; font-size:13px; font-family:inherit; resize:vertical; }
+  .btn-row { margin-top:12px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .btn { display:inline-flex; align-items:center; gap:6px; padding:8px 16px; border:none; border-radius:6px; font-size:13px; cursor:pointer; font-weight:500; }
+  .btn-primary { background:var(--blue); color:#fff; }
+  .btn-primary:hover { opacity:0.92; }
+  .btn-ghost { background:#f0efec; color:var(--text); }
+  .btn-ghost:hover { background:#e7e5e0; }
+  .hint { font-size:12px; color:var(--muted); margin-top:8px; line-height:1.6; }
+  .opt { display:flex; align-items:center; gap:8px; font-size:13px; margin-top:10px; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { border:1px solid var(--border); padding:6px 8px; text-align:left; }
+  th { background:#f4f3f0; font-weight:600; white-space:nowrap; }
+  td.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .tier-badge { display:inline-block; padding:2px 8px; border-radius:10px; font-size:11.5px; }
+  .t-standard { background:#e8f0e8; color:#0f6e56; }
+  .t-bulky { background:#fff3e0; color:#b8860b; }
+  .t-xl { background:#fdeaea; color:#e24b4a; }
+  .stat { display:flex; gap:16px; flex-wrap:wrap; margin-bottom:12px; }
+  .stat-box { border:1px solid var(--border); border-radius:8px; padding:10px 14px; background:#faf9f7; }
+  .stat-box .n { font-size:20px; font-weight:700; }
+  .stat-box .l { font-size:12px; color:var(--muted); }
+  .empty { color:var(--muted); font-size:13px; padding:20px; text-align:center; }
+  .err { color:var(--red); font-size:12px; margin-top:6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>FBA 批量测算（2027 非旺季 · 非服装类）</h1>
+  <div class="sub">口径：2027-01-15 ~ 2027-10-14 配送费（不含 3.5% 燃油，燃油可勾选叠加）· 尺寸分段按 2027 新定义 · 大件/超大件体积重最小宽高取 2 英寸</div>
+
+  <div class="card">
+    <h2>① 粘贴 SKU 清单</h2>
+    <label>每行一个 SKU，列顺序：SKU、长(in)、宽(in)、高(in)、重量(lb)、售价($)。用 Tab 或逗号分隔；首行若是表头会自动跳过。</label>
+    <textarea id="input">SKU,长(in),宽(in),高(in),重量(lb),售价($)
+SKU-小号标准,14,10,0.5,0.4,30
+SKU-大号标准,17,13,7,3,30
+SKU-小号大件,20,16,12,15,30
+SKU-中型超大件,30,20,14,25,45
+SKU-大型超大件,40,25,20,60,60
+SKU-长型超大件(扁平+超限悬挂),70,44,3,80,60
+SKU-重型特殊超大件,50,30,25,160,60</textarea>
+    <div class="btn-row">
+      <button class="btn btn-primary" onclick="run()">开始批量测算</button>
+      <button class="btn btn-ghost" onclick="loadSample()">填入示例</button>
+      <button class="btn btn-ghost" onclick="document.getElementById('input').value='';clearResult();">清空</button>
+    </div>
+    <div class="opt">
+      <input type="checkbox" id="fuel" checked> <label for="fuel" style="display:inline;margin:0">叠加 3.5% 燃油/物流附加费（2026-04-17 起）</label>
+    </div>
+    <div id="err" class="err"></div>
+  </div>
+
+  <div class="card" id="resultCard" style="display:none">
+    <h2>② 测算结果 <button class="btn btn-ghost" style="margin-left:10px" onclick="exportCSV()">导出 CSV / Excel</button></h2>
+    <div class="stat" id="stat"></div>
+    <div style="overflow-x:auto"><table id="tbl"></table></div>
+  </div>
+</div>
+
+<script>
+// ============ 2027 尺寸分段判定 ============
+function sizeTier2027(L, W, H, weightLb) {
+  const d = [L, W, H].sort((a, b) => b - a); // 最长, 次长, 最短
+  const Lm = d[0], Mm = d[1], Sm = d[2];
+  const girth = 2 * (Mm + Sm);
+  const lg = Lm + girth;                     // 长度加围长
+  const dimStd = Lm * Mm * Sm / 139;         // 标准体积重
+  const dimBlk = Lm * Math.max(Mm, 2) * Math.max(Sm, 2) / 139; // 大件/超大件体积重(最小宽高取2英寸)
+
+  // 1. 小号标准（发货重量=商品重量）
+  if (weightLb <= 1.0 && Lm <= 15 && Mm <= 12 && Sm <= 0.75) {
+    return { tier: '小号标准尺寸', sw: weightLb, dim: dimStd, M: Mm, S: Sm };
+  }
+  // 2. 大号标准
+  if (Lm <= 18 && Mm <= 14 && Sm <= 8) {
+    const sw = Math.max(weightLb, dimStd);
+    if (sw <= 20) return { tier: '大号标准尺寸', sw, dim: dimStd, M: Mm, S: Sm };
+  }
+  const sw = Math.max(weightLb, dimBlk);
+  // 3-6. 大件
+  if (sw <= 50 && lg <= 130) {
+    if (Lm <= 28 && Mm <= 24 && Sm <= 20) return { tier: '小号大件', sw, dim: dimBlk, M: Mm, S: Sm };
+    if (Lm <= 37 && Mm <= 28 && Sm <= 20) return { tier: '中号大件', sw, dim: dimBlk, M: Mm, S: Sm };
+    if (Lm <= 52 && Mm <= 28 && Sm <= 28) return { tier: '大号大件', sw, dim: dimBlk, M: Mm, S: Sm };
+    if (Lm <= 59 && Mm <= 33 && Sm <= 33) return { tier: '超大号大件', sw, dim: dimBlk, M: Mm, S: Sm };
+  }
+  // 7-12. 超大件
+  if (sw <= 50 && Lm <= 72 && lg <= 130) return { tier: '小型超大件', sw, dim: dimBlk, M: Mm, S: Sm };
+  if (sw <= 70 && Lm <= 78 && lg <= 130) return { tier: '中型超大件', sw, dim: dimBlk, M: Mm, S: Sm };
+  if (sw <= 150 && Lm <= 96 && lg <= 130) return { tier: '大型超大件', sw, dim: dimBlk, M: Mm, S: Sm };
+  if (sw <= 150 && Lm <= 108 && lg <= 165) return { tier: '长型超大件', sw, dim: dimBlk, M: Mm, S: Sm };
+  if (sw <= 150) return { tier: '轻型特殊超大件', sw, dim: dimBlk, M: Mm, S: Sm };
+  // 重型特殊超大件：发货重量基于商品重量（分类仍按 max>150）
+  return { tier: '重型特殊超大件', sw: weightLb, dim: dimBlk, M: Mm, S: Sm };
+}
+
+function priceTier(p) { return p < 10 ? 0 : (p <= 50 ? 1 : 2); }
+
+// ============ 2027 非旺季配送费 ============
+const SMALL_STD = [[2,[2.64,3.75,4.31]],[4,[2.72,3.78,4.34]],[6,[2.80,3.92,4.47]],[8,[2.83,3.97,4.53]],[10,[2.87,4.06,4.62]],[12,[2.92,4.16,4.73]],[14,[2.96,4.30,4.85]],[16,[2.99,4.32,4.88]]];
+const LARGE_STD = [[0.25,[2.91,3.79,4.35]],[0.5,[3.13,4.01,4.57]],[0.75,[3.38,4.26,4.83]],[1.0,[3.78,4.67,5.23]],[1.25,[4.22,5.19,5.75]],[1.5,[4.60,5.57,6.14]],[1.75,[4.75,5.72,6.29]],[2.0,[5.00,5.98,6.54]],[2.25,[5.10,6.08,6.64]],[2.5,[5.28,6.26,6.83]],[2.75,[5.44,6.42,6.99]],[3.0,[5.85,6.85,7.41]]];
+const BULKY = {
+  '小号大件':   { base:[6.73,7.51,7.51], inc:0.39, cover:1 },
+  '中号大件':   { base:[6.88,7.66,7.66], inc:0.39, cover:1 },
+  '大号大件':   { base:[9.09,9.88,9.88], inc:0.39, cover:1 },
+  '超大号大件': { base:[9.31,10.09,10.09], inc:0.39, cover:1 },
+  '小型超大件': { base:[13.44,14.22,14.22], inc:0.28, cover:1 },
+  '中型超大件': { base:[27.36,28.15,28.15], inc:0.56, cover:51 },
+  '大型超大件': { base:[37.97,38.75,38.75], inc:0.68, cover:51 },
+  '长型超大件': { base:[62.97,63.75,63.75], inc:0.30, cover:1 },
+  '轻型特殊超大件': { base:[71.09,71.87,71.87], inc:0.30, cover:1 },
+  '重型特殊超大件': { base:[190.5,191.28,191.28], inc:0.19, cover:151 },
+};
+const FLAT = { '小型超大件':8.40,'中型超大件':8.65,'大型超大件':9.42,'长型超大件':10.48,'轻型特殊超大件':21.67,'重型特殊超大件':29.53 };
+const OVERHANG = { '长型超大件':3.45,'轻型特殊超大件':5.23,'重型特殊超大件':10.45 };
+
+function fee2027(tier, sw, price) {
+  const t = priceTier(price);
+  if (tier === '小号标准尺寸') {
+    const oz = sw * 16;
+    for (const [lim, v] of SMALL_STD) if (oz <= lim + 1e-9) return v[t];
+    return null;
+  }
+  if (tier === '大号标准尺寸') {
+    for (const [lim, v] of LARGE_STD) if (sw <= lim + 1e-9) return v[t];
+    if (sw <= 20) {
+      const base = [6.15, 7.16, 7.73][t];
+      const n = Math.ceil((sw - 3) / 0.25);
+      return round2(base + 0.08 * Math.max(n, 0));
+    }
+    return null;
+  }
+  const b = BULKY[tier];
+  if (!b) return null;
+  const n = Math.ceil(sw - b.cover);
+  return round2(b.base[t] + b.inc * Math.max(n, 0));
+}
+
+function round2(x) { return Math.round(x * 100) / 100; }
+
+function calcOne(sku, L, W, H, weight, price) {
+  const r = sizeTier2027(L, W, H, weight);
+  const base = fee2027(r.tier, r.sw, price);
+  const flatFee = (r.S < 4 && r.M >= 25 && FLAT[r.tier]) ? FLAT[r.tier] : 0;
+  const overFee = (r.M > 43 && OVERHANG[r.tier]) ? OVERHANG[r.tier] : 0;
+  const subtotal = base == null ? null : round2(base + flatFee + overFee);
+  const withFuel = subtotal == null ? null : round2(subtotal * 1.035);
+  return { sku, L, W, H, weight, price, tier: r.tier, dim: round2(r.dim), sw: round2(r.sw), base, flatFee, overFee, subtotal, withFuel };
+}
+
+function tierGroup(tier) {
+  if (tier === '小号标准尺寸' || tier === '大号标准尺寸') return '标准尺寸';
+  if (['小号大件','中号大件','大号大件','超大号大件'].includes(tier)) return '大件';
+  return '超大件';
+}
+function tierClass(tier) {
+  const g = tierGroup(tier);
+  return g === '标准尺寸' ? 't-standard' : (g === '大件' ? 't-bulky' : 't-xl');
+}
+
+// ============ 输入解析 ============
+function parseInput(text) {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l);
+  const rows = [];
+  for (const line of lines) {
+    const cells = line.split(/[\t,]/).map(c => c.trim());
+    if (cells.length < 6) continue;
+    const [sku, L, W, H, wt, pr] = cells;
+    const l = parseFloat(L), w = parseFloat(W), h = parseFloat(H), weight = parseFloat(wt), price = parseFloat(pr);
+    // 跳过表头行（长宽高非数字）
+    if (isNaN(l) || isNaN(w) || isNaN(h)) continue;
+    if (isNaN(weight) || isNaN(price)) continue;
+    rows.push({ sku: sku || ('SKU' + (rows.length + 1)), L: l, W: w, H: h, weight, price });
+  }
+  return rows;
+}
+
+let RESULTS = [];
+
+function run() {
+  const errEl = document.getElementById('err');
+  errEl.textContent = '';
+  const rows = parseInput(document.getElementById('input').value);
+  if (!rows.length) { errEl.textContent = '未解析到有效数据：请确认每行是「SKU,长,宽,高,重量,售价」6 列（长宽高和重量/售价为数字）。'; clearResult(); return; }
+  const useFuel = document.getElementById('fuel').checked;
+  RESULTS = rows.map(r => calcOne(r.sku, r.L, r.W, r.H, r.weight, r.price));
+  render(useFuel);
+}
+
+function render(useFuel) {
+  const card = document.getElementById('resultCard');
+  card.style.display = 'block';
+  const tbl = document.getElementById('tbl');
+  const priceCol = useFuel ? 'withFuel' : 'subtotal';
+  const priceLabel = useFuel ? '含3.5%燃油总价($)' : '合计($)';
+  let html = '<tr><th>SKU</th><th>长</th><th>宽</th><th>高</th><th>重量(lb)</th><th>售价($)</th><th>尺寸分段</th><th>体积重</th><th>发货重</th><th>配送费($)</th><th>扁平费($)</th><th>超限悬挂($)</th><th>' + priceLabel + '</th></tr>';
+  for (const r of RESULTS) {
+    const pv = r[priceCol];
+    html += '<tr><td>' + esc(r.sku) + '</td><td class="num">' + r.L + '</td><td class="num">' + r.W + '</td><td class="num">' + r.H + '</td><td class="num">' + r.weight + '</td><td class="num">' + r.price + '</td><td><span class="tier-badge ' + tierClass(r.tier) + '">' + r.tier + '</span></td><td class="num">' + r.dim + '</td><td class="num">' + r.sw + '</td><td class="num">' + (r.base == null ? '—' : r.base) + '</td><td class="num">' + (r.flatFee ? r.flatFee : '—') + '</td><td class="num">' + (r.overFee ? r.overFee : '—') + '</td><td class="num"><b>' + (pv == null ? '不可发' : pv) + '</b></td></tr>';
+  }
+  tbl.innerHTML = html;
+  // 统计
+  const dist = {};
+  for (const r of RESULTS) { const g = tierGroup(r.tier); dist[g] = (dist[g] || 0) + 1; }
+  const distHtml = Object.entries(dist).map(([k, v]) => '<span class="tier-badge ' + (k==='标准尺寸'?'t-standard':(k==='大件'?'t-bulky':'t-xl')) + '">' + k + ' ' + v + ' 个</span>').join(' ');
+  document.getElementById('stat').innerHTML = '<div class="stat-box"><div class="n">' + RESULTS.length + '</div><div class="l">SKU 总数</div></div><div class="stat-box"><div>' + distHtml + '</div><div class="l">尺寸分段分布</div></div>';
+}
+
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+function clearResult() { RESULTS = []; document.getElementById('resultCard').style.display = 'none'; }
+
+function loadSample() {
+  document.getElementById('input').value = 'SKU,长(in),宽(in),高(in),重量(lb),售价($)\nSKU-小号标准,14,10,0.5,0.4,30\nSKU-大号标准,17,13,7,3,30\nSKU-小号大件,20,16,12,15,30\nSKU-中型超大件,30,20,14,25,45\nSKU-大型超大件,40,25,20,60,60\nSKU-长型超大件(扁平+超限悬挂),70,44,3,80,60\nSKU-重型特殊超大件,50,30,25,160,60';
+  clearResult();
+}
+
+function exportCSV() {
+  if (!RESULTS.length) return;
+  const useFuel = document.getElementById('fuel').checked;
+  const head = ['SKU','长(in)','宽(in)','高(in)','重量(lb)','售价($)','尺寸分段','体积重(lb)','发货重(lb)','配送费($)','扁平费($)','超限悬挂费($)', useFuel ? '含燃油总价($)' : '合计($)'];
+  const lines = [head.join(',')];
+  for (const r of RESULTS) {
+    lines.push([r.sku, r.L, r.W, r.H, r.weight, r.price, r.tier, r.dim, r.sw, r.base == null ? '' : r.base, r.flatFee || '', r.overFee || '', (r[useFuel?'withFuel':'subtotal'] == null ? '' : r[useFuel?'withFuel':'subtotal'])].join(','));
+  }
+  const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'FBA批量测算_2027非旺季.csv';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+</script>
+</body>
+</html>
